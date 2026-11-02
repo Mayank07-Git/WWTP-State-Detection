@@ -1,0 +1,47 @@
+# ---------------------------------------------------------------------------
+# docker compose = start several containers that talk to each other.
+#
+#   docker compose run --rm pipeline     -> offline: data -> states (run once, ~1 min)
+#   docker compose up --build            -> online: OPC UA server + state client + dashboard
+#   open http://localhost:8501           -> live dashboard
+#   docker compose down                  -> stop everything
+# ---------------------------------------------------------------------------
+x-app: &app                       # common settings, reused by every service below
+  build: .
+  image: kern-cs:latest
+  volumes:
+    - ./data:/app/data:ro         # your CSV, read-only inside the container
+    - ./outputs:/app/outputs      # results are written back to your laptop
+
+services:
+
+  pipeline:                       # offline part; only runs when you call it
+    <<: *app
+    command: python src/pipeline.py
+    profiles: ["offline"]         # 'docker compose up' does NOT start this one
+
+  opcua-server:                   # replays the CSV as OPC UA tags (stands in for the plant)
+    <<: *app
+    command: python src/opcua_server.py
+    environment:
+      REPLAY_SPEED: "10"          # simulated minutes per real second
+      REPLAY_START: "2026-01-14"  # first replayed day (UTC)
+    ports:
+      - "4840:4840"               # so UaExpert on your laptop can connect: opc.tcp://localhost:4840/kerncs/
+
+  state-client:                   # computes the plant state every simulated hour
+    <<: *app
+    command: python src/state_client.py
+    environment:
+      OPCUA_URL: "opc.tcp://opcua-server:4840/kerncs/"   # service name = host name inside Docker
+    depends_on: [opcua-server]
+    restart: on-failure
+
+  dashboard:                      # web page: http://localhost:8501
+    <<: *app
+    command: streamlit run src/dashboard_web.py --server.address=0.0.0.0 --server.port=8501 --server.headless=true --browser.gatherUsageStats=false
+    environment:
+      OPCUA_URL: "opc.tcp://opcua-server:4840/kerncs/"
+    ports:
+      - "8501:8501"
+    depends_on: [opcua-server]
