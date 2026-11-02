@@ -16,3 +16,6 @@ venv/
 *.zip
 .DS_Store
 Thumbs.db
+
+# Logs
+*.log
