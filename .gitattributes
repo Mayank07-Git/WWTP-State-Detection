@@ -1,0 +1,4 @@
+# Keep Linux line endings in scripts, so they work inside Linux containers when edited on Windows
+* text=auto eol=lf
+*.png binary
+*.csv text

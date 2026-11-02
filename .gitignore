@@ -1,0 +1,18 @@
+# Plant data: confidential and large -> never in Git (ask Prof. Kern before sharing)
+data/*
+!data/.gitkeep
+
+# Generated results: rebuilt by the pipeline
+outputs/*
+!outputs/.gitkeep
+
+# Python and editor clutter
+__pycache__/
+*.pyc
+.venv/
+venv/
+.vscode/
+.idea/
+*.zip
+.DS_Store
+Thumbs.db
