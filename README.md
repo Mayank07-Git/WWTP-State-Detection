@@ -22,6 +22,7 @@ OPC UA replay server -> state client (every simulated hour) -> StateEngine tags 
 | 2 Cycle table and daily features | [docs/02_cycles_daily_features.md](docs/02_cycles_daily_features.md) | `features.py` |
 | 3 SOM, 4 states, KPIs and setpoints per state | [docs/03_som_states_setpoints.md](docs/03_som_states_setpoints.md) | `som.py`, `states.py` |
 | 4 OPC UA replay server, state client, web dashboard | [docs/04_opcua_online_dashboard.md](docs/04_opcua_online_dashboard.md) | `opcua_server.py`, `state_client.py`, `dashboard_web.py` |
+| 5 Autoencoder vs SOM comparison | [docs/05_autoencoder_comparison.md](docs/05_autoencoder_comparison.md) | `compare_autoencoder.py` |
 
 After running the pipeline, `python src/check_results.py` confirms you get the reference results (all lines OK).
 
@@ -65,6 +66,7 @@ streamlit run src/dashboard_web.py   # terminal 3
 | `src/dashboard_web.py` | web dashboard (Streamlit), the Docker version |
 | `src/dashboard.py` | desktop dashboard (matplotlib window), laptop only |
 | `src/opcua_common.py` | OPC UA address from the `OPCUA_URL` environment variable, connection retry |
+| `src/compare_autoencoder.py` | autoencoder + k-means and plain k-means vs SOM states, anomaly score |
 | `src/check_results.py` | checks your run against the reference results of the first dataset |
 
 ## Settings
