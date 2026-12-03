@@ -31,7 +31,7 @@ services:
     command: python src/opcua_server.py
     environment:
       REPLAY_SPEED: "10"          # simulated minutes per real second
-      REPLAY_START: "2026-01-14"  # first replayed day (UTC)
+      REPLAY_START: "2025-08-01"  # first replayed day (UTC)
     ports:
       - "4840:4840"               # so UaExpert on your laptop can connect: opc.tcp://localhost:4840/kerncs/
 
