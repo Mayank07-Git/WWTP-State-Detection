@@ -26,6 +26,8 @@ import os
 from pathlib import Path
 import pandas as pd
 from asyncua import Server, ua
+from asyncua.sync import Client
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 ENDPOINT = "opc.tcp://0.0.0.0:4840/kerncs/"
@@ -38,7 +40,33 @@ ENGINE_VARS = {"State": (-1, ua.VariantType.Int32), "StateName": ("waiting for d
                "Unknown": (False, ua.VariantType.Boolean), "SuggestedMode": ("", ua.VariantType.String),
                "SuggestedDoSp": (0.0, ua.VariantType.Double), "SuggestedAerShare": (0.0, ua.VariantType.Double),
                "ActualDoSp24h": (0.0, ua.VariantType.Double), "ActualAerShare24h": (0.0, ua.VariantType.Double),
-               "LastUpdate": ("", ua.VariantType.String)}
+               "LastUpdate": ("", ua.VariantType.String), "DataCoverage24h": (0.0, ua.VariantType.Double)}
+
+
+# ---------------------------------------------------------------- shared client helpers (state client, dashboard)
+URL = os.environ.get("OPCUA_URL", "opc.tcp://localhost:4840/kerncs/")
+MODEL = ROOT / "outputs" / "som_model.json"
+
+
+def connect(url: str = URL, tries: int = 60) -> Client:
+    """Connect, retrying for up to ~2 minutes (in Docker the server may still be starting)."""
+    for i in range(tries):
+        try:
+            c = Client(url)
+            c.connect()
+            print(f"connected to {url}", flush=True)
+            return c
+        except Exception as e:                      # server not up yet
+            print(f"waiting for OPC UA server at {url} ({i + 1}/{tries}): {e.__class__.__name__}", flush=True)
+            time.sleep(2)
+    raise SystemExit(f"could not connect to {url}")
+
+
+def wait_for_model(path: Path = MODEL):
+    """The online services need the trained model from the offline pipeline."""
+    while not path.exists():
+        print(f"waiting for {path.name} - run the pipeline first: docker compose run --rm pipeline", flush=True)
+        time.sleep(10)
 
 
 async def main(speed: float, start: str, csv: Path):
@@ -57,6 +85,9 @@ async def main(speed: float, start: str, csv: Path):
     plant = await server.nodes.objects.add_object(idx, "Plant")
     sim_time = await plant.add_variable(idx, "SimTime", "", ua.VariantType.String)
     tag_nodes = {t: await plant.add_variable(idx, t, 0.0, ua.VariantType.Double) for t in TAGS}
+    # Row = [minutes since 1970, the 14 tags in TAGS order]: one value per minute, so a client that
+    # subscribes to it receives every minute complete and in order (the server queues them)
+    row_node = await plant.add_variable(idx, "Row", [0.0] * (len(TAGS) + 1), ua.VariantType.Double)
 
     engine = await server.nodes.objects.add_object(idx, "StateEngine")
     for name, (init, vtype) in ENGINE_VARS.items():
@@ -70,6 +101,8 @@ async def main(speed: float, start: str, csv: Path):
                 v = row[t]
                 await tag_nodes[t].write_value(float(v) if not pd.isna(v) else math.nan, ua.VariantType.Double)
             await sim_time.write_value(ts.isoformat(), ua.VariantType.String)   # written last = "row complete"
+            vals = [ts.value / 6e10] + [float(row[t]) if not pd.isna(row[t]) else math.nan for t in TAGS]
+            await row_node.write_value(vals, ua.VariantType.Double)
             await asyncio.sleep(1 / speed)
         print("end of data")
 

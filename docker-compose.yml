@@ -1,8 +1,7 @@
 # ---------------------------------------------------------------------------
 # docker compose = start several containers that talk to each other.
 #
-#   docker compose run --rm pipeline     -> offline: data -> states (run once, ~1 min)
-#   docker compose run --rm air-kpis     -> new data: merge + air KPIs A-G + figures (~2 min)
+#   docker compose run --rm pipeline     -> offline: all steps + checks (~1-2 min)
 #   docker compose up --build            -> online: OPC UA server + state client + dashboard
 #   open http://localhost:8501           -> live dashboard
 #   docker compose down                  -> stop everything
@@ -21,10 +20,6 @@ services:
     command: python src/pipeline.py
     profiles: ["offline"]         # 'docker compose up' does NOT start this one
 
-  air-kpis:                       # second data delivery: merge + KPIs with real air flow
-    <<: *app
-    command: python src/pipeline_air.py
-    profiles: ["offline"]
 
   opcua-server:                   # replays the CSV as OPC UA tags (stands in for the plant)
     <<: *app
@@ -45,7 +40,7 @@ services:
 
   dashboard:                      # web page: http://localhost:8501
     <<: *app
-    command: streamlit run src/dashboard_web.py --server.address=0.0.0.0 --server.port=8501 --server.headless=true --browser.gatherUsageStats=false
+    command: streamlit run src/dashboard.py --server.address=0.0.0.0 --server.port=8501 --server.headless=true --browser.gatherUsageStats=false
     environment:
       OPCUA_URL: "opc.tcp://opcua-server:4840/kerncs/"
     ports:
