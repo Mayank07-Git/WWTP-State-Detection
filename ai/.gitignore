@@ -1,0 +1,7 @@
+# Plant data and results never go to Git, also not from this folder
+data/
+__pycache__/
+.pytest_cache/
+*.parquet
+*.csv
+*.png
