@@ -1,4 +1,7 @@
 """
+STEP 3 - FEATURES.
+
+Part A (delivery 1, for the SOM baseline): aeration cycles -> one row per DAY
 STEP 2+3: cycle table and daily feature table.
 
 Cycle table (one row per aeration phase per lane):
@@ -14,13 +17,27 @@ The same function `window_features()` works on ONE day of history (offline) and 
 LAST 24 HOURS of live data (online, OPC UA client). That is why it takes any time window.
 
 Run:  python src/features.py  -> outputs/cycles.csv, outputs/features_daily.csv
+
+Part B (14 months, for PCA / t-SNE / clustering / supervised models): one row per lane per WINDOW
+  Window >= 2 aeration cycles (~90 min each) -> 3 h is the default, 6 h / 1 day as checks.
+  Groups: TANK + RATES (+ INFLOW) = plant condition (for states); OPERATION = what the controller did
+  (for KPIs and supervised targets only). RATES are empty in continuous aeration (no air-off phase).
+
+Run:  python src/features.py            (daily table + 3 h windows)
+      python src/features.py 6h 1D      (extra window sizes)
+Out:  outputs/cycles.csv, features_daily.csv, features_<window>.csv
 """
+import sys
 from pathlib import Path
 import numpy as np
 import pandas as pd
-from load_data import load, phase_episodes
 
 ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "outputs"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from data import load, phase_episodes, apply_rules, load_merged
+
+# ================================================================ Part A: cycles + daily features (SOM)
 FLOW_TO_M3H = 1.0       # 3.6 if inflow is in L/s
 LOW_NH4 = 0.3
 
@@ -64,10 +81,12 @@ def window_features(x: pd.DataFrame, cycles: pd.DataFrame | None = None) -> dict
     nh4_out = x[["bl1_nh4nitri", "bl2_nh4nitri"]].mean(axis=1)
     no3_out = x[["bl1_no3nitri", "bl2_no3nitri"]].mean(axis=1)
     aer = pd.concat([x["bl1_phase_soll"] == 1, x["bl2_phase_soll"] == 1], axis=1)
+    has_phase = pd.concat([x["bl1_phase_soll"].notna(), x["bl2_phase_soll"].notna()], axis=1)
+    share = aer.sum().sum() / max(has_phase.sum().sum(), 1)    # only minutes WITH data: a missing minute is not "air off"
     hours = len(x) / 60
     load_in = (q / 60 * x["zulauf_nh4"] / 1000).sum() * 24 / hours          # kg N per day
     removed = (q / 60 * (x["zulauf_nh4"] - nh4_out) / 1000).sum() * 24 / hours
-    aer_h = aer.sum().sum() / 60 * 24 / hours                                 # lane-hours per day
+    aer_h = share * 2 * 24                                                    # lane-hours per day (2 lanes)
 
     f = {
         # A: plant condition
@@ -78,8 +97,9 @@ def window_features(x: pd.DataFrame, cycles: pd.DataFrame | None = None) -> dict
         "peak_ratio": q.quantile(0.95) / q.median() if q.median() > 0 else np.nan,  # rain/storm sign
         "nit_rate": np.nan, "deni_rate": np.nan,
         # B: operation and result
-        "aer_share": 100 * aer.mean().mean(),
-        "continuous": float(aer.mean().mean() > 0.95),
+        "aer_share": 100 * share,
+        "continuous": float(share > 0.95),
+        "coverage": 100 * has_phase.all(axis=1).sum() / max(len(x), 1),       # % of minutes with phase data
         "do_sp": x["bl1_o2_soll"].where(x["bl1_phase_soll"] == 1).mean(),
         "do_plateau": np.nan,
         "nh4_out": nh4_out.mean(),
@@ -120,13 +140,73 @@ def daily_features(df: pd.DataFrame, cyc: pd.DataFrame) -> pd.DataFrame:
     return feat
 
 
+# ================================================================ Part B: window features (PCA, t-SNE, ML)
+TANK = ["temp", "nh4_mean", "nh4_max", "nh4_std", "no3_mean", "no3_std"]       # exist in every window
+RATES = ["nh4_rise_off", "nh4_drop_on", "no3_drop_off"]                        # need air-on AND air-off minutes
+# NOTE: in continuous aeration there is no air-off phase -> RATES are empty there.
+#       So never dropna() on RATES for the full data, or all continuous windows disappear.
+INFLOW = ["inflow_mean", "inflow_nh4_mean"]          # only Aug 2025 - Mar 2026
+OPERATION = ["aer_share", "air_mean", "o2_mean", "o2_sp_mean"]
+
+
+def lane_windows(c: pd.DataFrame, ln: str, w: str) -> pd.DataFrame:
+    ph = c[f"{ln}_phase_soll"]
+    on, off = ph == 1, ph == 2
+    nh4, no3 = c[f"{ln}_nh4nitri"], c[f"{ln}_no3nitri"]
+    dnh4, dno3 = nh4.diff(), no3.diff()                      # change per minute
+    r = lambda s: s.resample(w)
+    f = pd.DataFrame({
+        # condition
+        "temp": r(c[f"{ln}_temp"]).mean(),
+        "nh4_mean": r(nh4).mean(),
+        "nh4_max": r(nh4).max(),
+        "nh4_std": r(nh4).std(),
+        "nh4_rise_off": r(dnh4.where(off)).mean() * 60,      # mg/L per h while air off  = incoming load
+        "nh4_drop_on": -r(dnh4.where(on)).mean() * 60,       # mg/L per h while air on   = nitrification
+        "no3_mean": r(no3).mean(),
+        "no3_std": r(no3).std(),
+        "no3_drop_off": -r(dno3.where(off)).mean() * 60,     # mg/L per h while air off  = denitrification
+        "inflow_mean": r(c["zulauf_menge"]).mean(),
+        "inflow_nh4_mean": r(c["zulauf_nh4"]).mean(),
+        # operation
+        "aer_share": r(on.astype(float).where(ph.notna())).mean(),
+        "air_mean": r(c[f"{ln}_air"].clip(lower=0)).mean(),  # Nm3/h
+        "o2_mean": r(c[f"{ln}_o2"]).mean(),
+        "o2_sp_mean": r(c[f"{ln}_o2_soll"]).mean(),
+        # data coverage: share of minutes where the key signals are valid
+        "coverage": r(pd.concat([nh4, no3, ph, c[f"{ln}_o2"]], axis=1).notna().all(axis=1).astype(float)).mean(),
+    })
+    f["lane"] = ln
+    return f
+
+
+def window_table(w: str, min_coverage: float = 0.8) -> pd.DataFrame:
+    m = load_merged()
+    clean, _ = apply_rules(m, None)                          # flagged values -> NaN
+    f = pd.concat([lane_windows(clean, ln, w) for ln in ("bl1", "bl2")])
+    f.index.name = "start"
+    f = f[f["coverage"] >= min_coverage]
+    f = f.dropna(subset=TANK)
+    f["mode"] = np.where(f["aer_share"] >= 0.9, "continuous", "intermittent")
+    return f.reset_index()
+
+
 if __name__ == "__main__":
+    OUT.mkdir(exist_ok=True)
     clean, _ = load(ROOT / "data" / "raw.csv")
     cyc = cycle_table(clean)
-    cyc.to_csv(ROOT / "outputs" / "cycles.csv", index=False)
+    cyc.to_csv(OUT / "cycles.csv", index=False)
     feat = daily_features(clean, cyc)
-    feat.round(4).to_csv(ROOT / "outputs" / "features_daily.csv")
+    feat.round(4).to_csv(OUT / "features_daily.csv")
     pd.set_option("display.width", 220)
     print(f"cycles: {len(cyc)}   days: {len(feat)}   rates filled on {feat.nit_rate_filled.sum()} days")
     print(feat[FEATURES_A].describe().round(2))
     print(feat[FEATURES_A].corr().round(2))
+    windows = sys.argv[1:] or ["3h"]
+    if (OUT / "merged_1min.csv.gz").exists():
+        for w in windows:
+            f = window_table(w)
+            f.to_csv(OUT / f"features_{w}.csv", index=False)
+            print(f"{w}: {len(f)} windows ({f['mode'].value_counts().to_dict()}) -> features_{w}.csv")
+    else:
+        print("outputs/merged_1min.csv.gz not found -> window features skipped")

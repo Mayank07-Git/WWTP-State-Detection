@@ -284,10 +284,10 @@ python -m pip install --user -r requirements.txt
 python src/pipeline.py
 python src/opcua_server.py          # terminal 1
 python src/state_client.py          # terminal 2
-streamlit run src/dashboard_web.py  # terminal 3 -> browser opens
+streamlit run src/dashboard.py  # terminal 3 -> browser opens
 ```
 
-If `streamlit` is blocked like `pip.exe`, use `python -m streamlit run src/dashboard_web.py`.
+If `streamlit` is blocked like `pip.exe`, use `python -m streamlit run src/dashboard.py`.
 
 ---
 
